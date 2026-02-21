@@ -90,4 +90,4 @@ def train(use_transfer=False):
     print(f"\nDone. Best val accuracy: {best_val_acc:.4f}")
 
 if __name__ == "__main__":
-    train(use_transfer=False)
+    train(use_transfer=True)

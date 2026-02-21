@@ -46,7 +46,7 @@ class ChessCNN(nn.Module):
 # Model 2: Transfer Learning with MobileNetV3
 # -------------------------------------------
 
-def get_transfer_model(freeze_backbone=True):
+def get_transfer_model(freeze_backbone=False):
     model = models.mobilenet_v3_small(weights="IMAGENET1K_V1")
 
     if freeze_backbone:

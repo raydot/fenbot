@@ -1,128 +1,120 @@
-import chess
-import chess.svg
+# src/generate_data.py
+
 import cairosvg
-from PIL import Image
-import numpy as np 
+from PIL import Image, ImageEnhance, ImageFilter
 import random
 import io
-import os
 from pathlib import Path
-from config import PIECE_TO_FOLDER, SQUARE_SIZE, DATA_DIR
 
-# sniff test
-# board = chess.Board()
-# svg = chess.svg.board(board)
-# png = cairosvg.svg2png(bytestring=svg.encode())
-# print("✅ Lovely")
+from config import (
+    DATA_DIR, PIECE_SETS_DIR, LICHESS_TO_FEN,
+    PIECE_FOLDERS, BOARD_THEMES, SQUARE_SIZE
+)
 
-# --- Configuration ---
-# SQUARE_SIZE = 64 # pixels per square in training data
-BOARD_SIZE = SQUARE_SIZE * 8 # full board render size
-SAMPLES_PER_CLASS = 2000 # images to generate per piece type
-# OUTPUT_DIR = Path("data/squares") # where to save generated images
+SAMPLES_PER_CLASS = 2000
+VARIANTS_PER_COMBO = 5
 
-# # Map python-chess piece symbols to folder names
-# # python-chess uses "." for empty — we need "empty" for filesystem
-# PIECE_TO_FOLDER = {
-#     "K": "w_K", "Q": "w_Q", "R": "w_R", "B": "w_B", "N": "w_N", "P": "w_P",
-#     "k": "b_K", "q": "b_Q", "r": "b_R", "b": "b_B", "n": "b_N", "p": "b_P",
-#     ".": "empty"
-# }
 
-# Lichess board themes: (light color, dark color)
-# Lichess board themes: (light square color, dark square color)
-BOARD_THEMES = [
-    ("#f0d9b5", "#b58863"),  # classic brown
-    ("#eeeed2", "#769656"),  # green
-    ("#dee3e6", "#8ca2ad"),  # blue-gray
-    ("#e8ebcd", "#4a7c59"),  # dark green
-    ("#f0e9c5", "#c5a256"),  # tan/gold
-]
+def create_dirs():
+    for folder in PIECE_FOLDERS:
+        (DATA_DIR / folder).mkdir(parents=True, exist_ok=True)
 
-def render_board(board, theme, size=BOARD_SIZE):
-    """Render a chess board with a given theme."""
-    light, dark = theme
 
-    svg_string = chess.svg.board(
-        board,
-        size=size,
-        colors={"square light": light, "square dark": dark}
-    )
+def augment(image):
+    factor = random.uniform(0.7, 1.3)
+    image = ImageEnhance.Brightness(image).enhance(factor)
 
-    png_bytes = cairosvg.svg2png(bytestring=svg_string.encode())
-    image = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+    factor = random.uniform(0.8, 1.2)
+    image = ImageEnhance.Contrast(image).enhance(factor)
+
+    if random.random() < 0.3:
+        image = image.filter(ImageFilter.GaussianBlur(
+            radius=random.uniform(0.3, 0.8)))
+
+    if random.random() < 0.5:
+        scale = random.uniform(0.85, 1.0)
+        new_size = int(SQUARE_SIZE * scale)
+        padding = (SQUARE_SIZE - new_size) // 2
+        image = image.resize((new_size, new_size), Image.LANCZOS)
+        padded = Image.new("RGB", (SQUARE_SIZE, SQUARE_SIZE),
+                           image.getpixel((0, 0)))
+        padded.paste(image, (padding, padding))
+        image = padded
+
     return image
 
-def extract_squares(image):
-    """Slice a board image into 64 square images, returns dict of square->Image."""
-    sq_size = image.width // 8
-    squares = {}
 
-    for rank in range(8):
-        for file in range(8):
-            x = file * sq_size
-            y = rank * sq_size
-            crop = image.crop((x, y, x + sq_size, y + sq_size))
-            resized = crop.resize((SQUARE_SIZE, SQUARE_SIZE), Image.LANCZOS)
-            # Convert to algebraic index
-            square = chess.square(file, 7-rank)
-            squares[square] = resized
-    return squares
+def render_piece(piece_set_name, lichess_stem, square_color):
+    svg_path = PIECE_SETS_DIR / piece_set_name / f"{lichess_stem}.svg"
 
-def random_board():
-    """Generate a random legal-ish board position"""
-    board = chess.Board()
+    if not svg_path.exists():
+        return None
 
-    # Make between 10 and 60 random legal moves from starting position
-    num_moves = random.randint(10, 60)
-    for _ in range(num_moves):
-        if board.is_game_over():
-            break
-        move = random.choice(list(board.legal_moves))
-        board.push(move)
+    bg = Image.new("RGB", (SQUARE_SIZE, SQUARE_SIZE), square_color)
+    png_bytes = cairosvg.svg2png(
+        url=str(svg_path.resolve()),
+        output_width=SQUARE_SIZE,
+        output_height=SQUARE_SIZE
+    )
+    piece_img = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+    bg.paste(piece_img, (0, 0), piece_img)
+    return bg
 
-    return board
 
-def get_piece_symbol(board, square):
-    """Return piece symbol at square, or "." if empty."""
-    piece = board.piece_at(square)
-    return piece.symbol() if piece else "."
+def render_empty(square_color):
+    return Image.new("RGB", (SQUARE_SIZE, SQUARE_SIZE), square_color)
+
 
 def generate_dataset():
-    # Track how many samples we've generated per class
-    counts = {folder: 0 for folder in PIECE_TO_FOLDER.values()}
+    piece_sets = [d for d in PIECE_SETS_DIR.iterdir() if d.is_dir()]
+    print(f"Found {len(piece_sets)} piece sets")
+
+    # Initialize counts from existing files on disk
+    counts = {}
+    for folder in PIECE_FOLDERS:
+        counts[folder] = len(list((DATA_DIR / folder).glob("*.png")))
+    print(f"Resuming from: {counts}")
+
     target = SAMPLES_PER_CLASS
 
-    print("Generating dataset...")
+    for piece_set in piece_sets:
+        for light, dark in BOARD_THEMES:
+            for square_color in [light, dark]:
 
-    while min(counts.values()) < target:
-        board = random_board()
-        theme = random.choice(BOARD_THEMES)
-        image = render_board(board, theme)
-        squares = extract_squares(image)
+                for lichess_stem in LICHESS_TO_FEN.keys():
+                    if counts[lichess_stem] >= target:
+                        continue
 
-        for square, sq_image in squares.items():
-            symbol = get_piece_symbol(board, square)
-            folder = PIECE_TO_FOLDER[symbol]
+                    base_img = render_piece(
+                        piece_set.name, lichess_stem, square_color)
+                    if base_img is None:
+                        continue
 
-            # Skip if this class is full
-            if counts[folder] >= target:
-                continue
+                    for _ in range(VARIANTS_PER_COMBO):
+                        if counts[lichess_stem] >= target:
+                            break
+                        img = augment(base_img.copy())
+                        path = DATA_DIR / lichess_stem / \
+                            f"img_{counts[lichess_stem]:05d}.png"
+                        img.save(path)
+                        counts[lichess_stem] += 1
 
-            path = OUTPUT_DIR / folder / f"img_{counts[folder]:05d}.png"
-            sq_image.save(path)
-            counts[folder] += 1
+                for _ in range(VARIANTS_PER_COMBO):
+                    if counts["empty"] >= target:
+                        break
+                    img = augment(render_empty(square_color))
+                    path = DATA_DIR / "empty" / \
+                        f"img_{counts['empty']:05d}.png"
+                    img.save(path)
+                    counts["empty"] += 1
 
-            # report progress
-            min_count = min(counts.values())
-            if min_count % 100 == 0:
-                print(f"  <in class count: {min_count}/{target}  {counts}")
+        print(f"  After {piece_set.name}: "
+              f"min={min(counts.values())}/{target}")
 
-        print("Done!")
+    print(f"\nFinal counts: {counts}")
+    print("Done!")
+
 
 if __name__ == "__main__":
+    create_dirs()
     generate_dataset()
-
-
-
-
