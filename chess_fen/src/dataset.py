@@ -23,12 +23,12 @@ TRANSFORM = transforms.Compose([
 ])
 
 class ChessSquareDataset(Dataset):
-    def __init__(self, data_dir, transform=TRANSFORM)
+    def __init__(self, data_dir, transform=TRANSFORM):
         self.transform = transform
         self.samples = []
 
         data_dir = Path(data_dir)
-        for piece_name, label in PIECE_TO_LABEL.items():
+        for piece_name, label in FOLDER_TO_LABEL.items():
             folder = data_dir / piece_name
             if not folder.exists():
                 continue
